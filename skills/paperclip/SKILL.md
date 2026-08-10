@@ -601,8 +601,17 @@ If `plan` already exists, fetch the current document first and send its latest `
 | Execution workspace + runtime         | `GET /api/execution-workspaces/:id` • `POST …/runtime-services/:action`                                                         |
 | Set agent instructions path           | `PATCH /api/agents/:agentId/instructions-path`                                                                                  |
 | List agents                           | `GET /api/companies/:companyId/agents`                                                                                          |
+| Agent run history                     | `GET /api/agents/:agentId/runs?limit=`                                                                                          |
+| Company run history                   | `GET /api/companies/:companyId/heartbeat-runs?agentId=&limit=`                                                                  |
+| Currently live runs                   | `GET /api/companies/:companyId/live-runs?minCount=`                                                                             |
+| Single run detail                     | `GET /api/heartbeat-runs/:runId`                                                                                                |
+| Run events                            | `GET /api/heartbeat-runs/:runId/events`                                                                                         |
+| Run log                               | `GET /api/heartbeat-runs/:runId/log`                                                                                            |
+| Active run for an issue               | `GET /api/issues/:issueId/active-run`                                                                                           |
 | Secret proposals                      | `POST\|GET /api/agents/me/secret-proposals` • `DELETE /api/agents/me/secret-proposals/:id`                                  |
 | Dashboard                             | `GET /api/companies/:companyId/dashboard`                                                                                       |
+
+To check whether another agent is actually executing (or has ever run), read its run history via the routes above — do not infer it from whether comments appeared, and do not treat the roster's `status` field as authoritative. Agent list/detail payloads also carry derived `lastRunAt`, `lastRunStatus`, and `currentRunId` for a quick check without a second call. Guessing at a `/runs`-shaped URL and treating a 404 as "this capability doesn't exist" is a real failure mode: the run history has existed the whole time, under `heartbeat-runs`, not `runs`.
 
 Full endpoint table (company imports/exports, OpenClaw invites, company skills, routines, etc.) lives in `references/api-reference.md`.
 

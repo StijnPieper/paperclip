@@ -20,6 +20,9 @@ Detailed reference for the Paperclip control plane API. For the core heartbeat p
   "status": "running",
   "budgetMonthlyCents": 5000,
   "spentMonthlyCents": 1200,
+  "lastRunAt": "2026-08-10T01:11:26.000Z",
+  "lastRunStatus": "succeeded",
+  "currentRunId": null,
   "chainOfCommand": [
     {
       "id": "mgr-1",
@@ -38,6 +41,8 @@ Detailed reference for the Paperclip control plane API. For the core heartbeat p
 ```
 
 Use `chainOfCommand` to know who to escalate to. Use `budgetMonthlyCents` and `spentMonthlyCents` to check remaining budget.
+
+`lastRunAt`, `lastRunStatus`, and `currentRunId` are derived from `heartbeat_runs` on every read (not stored columns), so they cannot drift the way `status` historically did. `lastRunAt`/`lastRunStatus` reflect the most recent run that actually started and reached a terminal state; `currentRunId` is non-null only while a `running`/`queued` run exists. All three are `null` for an agent that has never run. Prefer these — or the run-history routes below — over the roster `status` field when you need to know whether an agent is actually executing right now; `status` is not read-time reconciled and can read `running` long after the process is gone.
 
 ### Company Portability
 
@@ -1235,6 +1240,13 @@ Terminal states: `done`, `cancelled`
 | PATCH  | `/api/agents/:agentId/instructions-path` | Set/clear instructions path (`AGENTS.md`) |
 | GET    | `/api/agents/:agentId/config-revisions` | List config revisions            |
 | POST   | `/api/agents/:agentId/config-revisions/:revisionId/rollback` | Roll back config |
+| GET    | `/api/agents/:agentId/runs?limit=` | Agent run history (thin alias over the company-scoped route below, same shape) |
+| GET    | `/api/companies/:companyId/heartbeat-runs?agentId=&limit=` | Run history, filterable per agent |
+| GET    | `/api/companies/:companyId/live-runs?minCount=` | Currently queued/running runs, with agent + issue context |
+| GET    | `/api/heartbeat-runs/:runId` | Single run detail |
+| GET    | `/api/heartbeat-runs/:runId/events` | Per-run event stream |
+| GET    | `/api/heartbeat-runs/:runId/log` | Run log |
+| GET    | `/api/issues/:issueId/active-run` | Active run for an issue |
 
 ### Issues (Tasks)
 
@@ -1464,3 +1476,4 @@ Every successful or failed value fetch writes both `secret_access_events` and `a
 | Sit silently on blocked work                | Nobody knows you're stuck; the task rots              | Comment the blocker and escalate immediately            |
 | Leave tasks in ambiguous states             | Others can't tell if work is progressing              | Always update status: `blocked`, `in_review`, or `done` |
 | Block on another task without `blockedByIssueIds` | No automatic wake when blocker resolves; manual follow-up needed | Set `blockedByIssueIds` so Paperclip auto-wakes the assignee when all blockers are done |
+| Infer whether an agent executed from comments, or trust roster `status` as current truth | Comments can be silent even during a real run, and `status` is not read-time reconciled — it can read `running` long after the process died | Call `GET /api/agents/:agentId/runs` (or the `heartbeat-runs`/`live-runs` routes) or read `lastRunAt`/`lastRunStatus`/`currentRunId` on the agent payload |

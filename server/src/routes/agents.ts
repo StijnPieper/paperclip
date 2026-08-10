@@ -2390,6 +2390,20 @@ export function agentRoutes(
     res.json(await buildAgentDetail(agent));
   });
 
+  // Thin alias for /companies/:companyId/heartbeat-runs?agentId=, scoped to
+  // the path agents intuitively reach for. Do not duplicate the query here —
+  // resolve companyId from the agent record and call the same heartbeat.list.
+  router.get("/agents/:id/runs", async (req, res) => {
+    const id = req.params.id as string;
+    const agent = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
+    if (!agent) return;
+    const limitParam = req.query.limit as string | undefined;
+    const limit = limitParam ? Math.max(1, Math.min(1000, parseInt(limitParam, 10) || 200)) : undefined;
+    const summary = req.query.summary === "true" || req.query.summary === "1";
+    const runs = await heartbeat.list(agent.companyId, id, limit, { summary });
+    res.json(await Promise.all(runs.map((run) => runRedactions.redactForRun(agent.companyId, run.id, run))));
+  });
+
   router.get("/agents/:id/configuration", async (req, res) => {
     const id = req.params.id as string;
     const agent = await svc.getById(id);

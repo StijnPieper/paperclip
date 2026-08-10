@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -35,6 +35,13 @@ import {
   readBuiltInAgentMarker,
 } from "./built-in-agent-metadata.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import { HEARTBEAT_RUN_TERMINAL_STATUSES } from "./heartbeat.js";
+
+type AgentRunSummary = {
+  lastRunAt: Date | null;
+  lastRunStatus: string | null;
+  currentRunId: string | null;
+};
 
 function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
@@ -368,6 +375,75 @@ export function agentService(db: Db) {
     }));
   }
 
+  // Active runs (currentRunId) mirror the status filter used by the
+  // /companies/:companyId/live-runs route, so "currently executing" means
+  // the same thing everywhere in the API.
+  const ACTIVE_HEARTBEAT_RUN_STATUSES = ["queued", "running"] as const;
+
+  async function getAgentRunSummaries(companyId: string, agentIds: string[]) {
+    const summaries = new Map<string, AgentRunSummary>();
+    if (agentIds.length === 0) return summaries;
+
+    const [lastRuns, currentRuns] = await Promise.all([
+      // A run that never left "queued" before being cancelled has no
+      // startedAt; excluding those keeps lastRunAt meaning "when the agent
+      // last actually ran", not "when a run row was last touched".
+      db
+        .selectDistinctOn([heartbeatRuns.agentId], {
+          agentId: heartbeatRuns.agentId,
+          startedAt: heartbeatRuns.startedAt,
+          status: heartbeatRuns.status,
+        })
+        .from(heartbeatRuns)
+        .where(
+          and(
+            eq(heartbeatRuns.companyId, companyId),
+            inArray(heartbeatRuns.agentId, agentIds),
+            isNotNull(heartbeatRuns.startedAt),
+            inArray(heartbeatRuns.status, [...HEARTBEAT_RUN_TERMINAL_STATUSES]),
+          ),
+        )
+        .orderBy(heartbeatRuns.agentId, desc(heartbeatRuns.startedAt), desc(heartbeatRuns.createdAt)),
+      db
+        .selectDistinctOn([heartbeatRuns.agentId], {
+          agentId: heartbeatRuns.agentId,
+          id: heartbeatRuns.id,
+        })
+        .from(heartbeatRuns)
+        .where(
+          and(
+            eq(heartbeatRuns.companyId, companyId),
+            inArray(heartbeatRuns.agentId, agentIds),
+            inArray(heartbeatRuns.status, [...ACTIVE_HEARTBEAT_RUN_STATUSES]),
+          ),
+        )
+        .orderBy(heartbeatRuns.agentId, desc(heartbeatRuns.createdAt)),
+    ]);
+
+    for (const row of lastRuns) {
+      summaries.set(row.agentId, { lastRunAt: row.startedAt, lastRunStatus: row.status, currentRunId: null });
+    }
+    for (const row of currentRuns) {
+      const existing = summaries.get(row.agentId) ?? { lastRunAt: null, lastRunStatus: null, currentRunId: null };
+      existing.currentRunId = row.id;
+      summaries.set(row.agentId, existing);
+    }
+    return summaries;
+  }
+
+  async function hydrateAgentRunSummary<T extends { id: string; companyId: string }>(rows: T[]) {
+    const agentIds = rows.map((row) => row.id);
+    const companyId = rows[0]?.companyId;
+    if (!companyId || agentIds.length === 0) {
+      return rows.map((row) => ({ ...row, lastRunAt: null, lastRunStatus: null, currentRunId: null }));
+    }
+    const summaryByAgentId = await getAgentRunSummaries(companyId, agentIds);
+    return rows.map((row) => ({
+      ...row,
+      ...(summaryByAgentId.get(row.id) ?? { lastRunAt: null, lastRunStatus: null, currentRunId: null }),
+    }));
+  }
+
   async function getById(id: string) {
     const row = await db
       .select()
@@ -375,11 +451,12 @@ export function agentService(db: Db) {
       .where(eq(agents.id, id))
       .then((rows) => rows[0] ?? null);
     if (!row) return null;
-    const [companyRows, hydrated] = await Promise.all([
+    const [companyRows, spendHydrated] = await Promise.all([
       listCompanyAgentRows(row.companyId),
       hydrateAgentSpend([row]).then((rows) => rows[0]!),
     ]);
-    return normalizeAgentRow(hydrated, companyRows);
+    const [hydrated] = await hydrateAgentRunSummary([spendHydrated]);
+    return normalizeAgentRow(hydrated!, companyRows);
   }
 
   async function requireGetById(id: string) {
@@ -587,7 +664,8 @@ export function agentService(db: Db) {
         db.select().from(agents).where(and(...conditions)),
         listCompanyAgentRows(companyId),
       ]);
-      const hydrated = await hydrateAgentSpend(rows);
+      const spendHydrated = await hydrateAgentSpend(rows);
+      const hydrated = await hydrateAgentRunSummary(spendHydrated);
       return normalizeAgentRows(hydrated, allCompanyRows);
     },
 
